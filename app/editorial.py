@@ -1,4 +1,4 @@
-"""Scheduled movie posts and autonomous replies for Qofeno.
+"""Autonomous replies for Qofeno.
 
 Every send is durably reserved first. Unknown outcomes block publication rather
 than retrying. Native X permission and rate-limit failures are never bypassed.
@@ -13,14 +13,14 @@ from datetime import datetime, timedelta, timezone
 from httpx import NetworkError, TimeoutException
 from twikit.errors import (CouldNotTweet, Forbidden, NotFound, RequestTimeout, ServerError,
                            TooManyRequests, TweetNotAvailable, UserNotFound, UserUnavailable)
-from . import mentions, movie_posts, personality, priority, reply_writer, sources
+from . import mentions, personality, priority, reply_writer, sources
 from .memory import LedgerMemory, Memory, MemoryAccessDenied
 from .metrics import post_id
 from .reply_freshness import INBOX_START_AT, MAX_REPLY_AGE, fresh_invitation
 from .ai_budget import AIPaused, AIRequestTooLarge, active_pause, budget_scope
 from .cloudflare import AIRequestTimeout, DraftError
-from .reply_schedule import (HALF_HOUR, RECHECK_GAP, SCHEDULED_TARGETS, half_hour_start, next_decision, next_slot,
-                             reply_ready, scheduled_remaining, timestamp, verified_originals_today)
+from .reply_schedule import (HALF_HOUR, half_hour_start, next_decision, next_slot,
+                             reply_ready, scheduled_remaining, timestamp)
 from .store import ACCOUNT, SessionUnavailable, client, is_standalone_post, load, save_and_push, summary, utcnow
 
 STAGE = {'name': 'startup', 'source_id': None}
@@ -455,25 +455,12 @@ async def verify_delivery(state, connection):
         state.pop('pause_reason')
     save_and_push(state)
     summary(f'{row["kind"].capitalize()} verified: https://x.com/{ACCOUNT}/status/{row["tweet_id"]}')
-    if row['kind'] == 'original':
-        summary(original_progress(state, now))
     return True
 
 
-def movie_slot(start):
-    return {'slot': f'{start.date()}:actions-movie:{2 * start.hour + start.minute // 30}',
-            'kind': 'original', 'scheduled_at': start.isoformat(), 'expires_at': (start + HALF_HOUR).isoformat()}
-
-
 async def send_once(state, slot, draft, connection, user, source=None):
-    original = slot.get('kind') == 'original'
-    if original:
-        # Only this scheduler's exact opportunity may authorize a parentless send.
-        if source is not None or slot != movie_slot(half_hour_start(utcnow())):
-            summary('No current movie-post opportunity for this send.')
-            return
-    elif slot.get('kind') != 'reply' or not isinstance(source, dict) or not post_id(source.get('id')):
-        summary('A reply requires a verified parent post. No send.')
+    if slot.get('kind') != 'reply' or not isinstance(source, dict) or not post_id(source.get('id')):
+        summary('Replies only: a verified parent post is required. No send.')
         return
     if str(getattr(user, 'screen_name', '')).casefold() != ACCOUNT or not str(getattr(user, 'id', '')).isdigit():
         raise SessionUnavailable()
@@ -484,9 +471,8 @@ async def send_once(state, slot, draft, connection, user, source=None):
     now = utcnow()
     if slot.get('scheduled_at'):
         start = timestamp(slot['scheduled_at'])
-        valid = (scheduled_remaining(schedule_state(state), slot['kind'], now, start,
-                                     reset_due=original and movie_posts.reset_pending(state)) > 0
-                 and (original or source['id'] == slot.get('inbox_id')
+        valid = (scheduled_remaining(schedule_state(state), slot['kind'], now, start) > 0
+                 and (source['id'] == slot.get('inbox_id')
                       or (slot.get('discovery_reply') and source['id'] == slot.get('discovery_id'))
                       or (slot.get('priority_reply') and source['id'] == slot.get('priority_id'))))
     elif slot.get('inbox_id'):
@@ -503,63 +489,47 @@ async def send_once(state, slot, draft, connection, user, source=None):
     if not valid:
         reject(state, slot, 'Opportunity changed during research; no send.')
         return
-    if original:
-        draft = movie_posts.validate(draft, state)
+    if source.get('origin') == 'mention':
+        mentions.validate(source, utcnow())
+    elif source.get('origin') == 'priority' and slot.get('priority_reply') and slot.get('scheduled_at'):
+        priority.validate(source, utcnow(), state)
+        reply_writer.check_source(source, utcnow(), state)
+    elif slot.get('discovery_reply') and slot.get('scheduled_at'):
+        discovery_source(source, utcnow())
+        reply_writer.check_source(source, utcnow(), state)
     else:
-        if source.get('origin') == 'mention':
-            mentions.validate(source, utcnow())
-        elif source.get('origin') == 'priority' and slot.get('priority_reply') and slot.get('scheduled_at'):
-            priority.validate(source, utcnow(), state)
-            reply_writer.check_source(source, utcnow(), state)
-        elif slot.get('discovery_reply') and slot.get('scheduled_at'):
-            discovery_source(source, utcnow())
-            reply_writer.check_source(source, utcnow(), state)
-        else:
-            reject(state, slot, 'The source is not eligible for this reply opportunity.')
-            return
-        if (not thread_evidence(source, state['history'], state.get('observed_recipient_replies'))[2]
-                or thread_reply_count(source, state['history'], state.get('observed_recipient_replies')) >= THREAD_REPLY_LIMIT
-                or not eligible_author(source, state, utcnow(), str(user.id))
-                or set(source['source_ids']) & set(state['used_source_ids'])
-                or set(source['urls']) & set(state['used_urls'])):
-            reject(state, slot, 'Source or author was already used; no send.')
-            return
+        reject(state, slot, 'The source is not eligible for this reply opportunity.')
+        return
+    if (not thread_evidence(source, state['history'], state.get('observed_recipient_replies'))[2]
+            or thread_reply_count(source, state['history'], state.get('observed_recipient_replies')) >= THREAD_REPLY_LIMIT
+            or not eligible_author(source, state, utcnow(), str(user.id))
+            or set(source['source_ids']) & set(state['used_source_ids'])
+            or set(source['urls']) & set(state['used_urls'])):
+        reject(state, slot, 'Source or author was already used; no send.')
+        return
     reserved = {**draft, 'slot': slot['slot'], 'kind': slot['kind'], 'author_id': str(user.id),
-                'reserved_at': utcnow().isoformat(),
-                'editorial_version': 'qofeno-movies-2026-11-27' if original else 'qofeno-replies-2026-11-23'}
-    if original:
-        if draft['event_key'] == movie_posts.RESET_EVENT:
-            reserved['post_style'] = 'reset_announcement'
-        else:
-            reserved['post_style'] = 'movie_quote'
-            reserved['movie_credit'] = movie_posts.credit(draft, state)
-    else:
-        reserved['source'] = source
-        reserved['thread_root'] = thread_root(source, state['history'])
-        state['used_source_ids'] = sorted(set(state['used_source_ids'] + source['source_ids']))
-        state['used_urls'] = sorted(set(state['used_urls'] + source['urls']))
+                'reserved_at': utcnow().isoformat(), 'editorial_version': 'qofeno-replies-2026-11-23'}
+    reserved['source'] = source
+    reserved['thread_root'] = thread_root(source, state['history'])
+    state['used_source_ids'] = sorted(set(state['used_source_ids'] + source['source_ids']))
+    state['used_urls'] = sorted(set(state['used_urls'] + source['urls']))
     state['used_events'] = sorted(set(state['used_events'] + [reply_writer.fingerprint(draft['event_key'])]))
     state['outbox'] = reserved
     state['used_texts'] = sorted(set(state['used_texts'] + [reply_writer.fingerprint(draft['text'])]))
     save_and_push(state)  # Remote reservation must succeed before the public side effect.
     send_time = utcnow()
-    if not original and not reply_source_current(source, state, send_time):
+    if not reply_source_current(source, state, send_time):
         state['outbox'] = None
         reject(state, slot, 'The incoming post is outside the live reply window; no reply sent.')
         return
     if send_time >= timestamp(slot['expires_at']):
-        if original and draft['event_key'] == movie_posts.RESET_EVENT:
-            state.setdefault('delivery_rejections', []).append({**reserved, 'error': 'ExpiredBeforeSend'})
         state['outbox'] = None
         reject(state, slot, 'Reservation completed after the opportunity expired; no send.')
         return
     sent_at = send_time.isoformat()
-    stage('send ' + slot['kind'], None if original else source['id'])
+    stage('send reply', source['id'])
     try:
-        if original:
-            post = await connection.create_tweet(text=draft['text'])
-        else:
-            post = await connection.create_tweet(text=draft['text'], reply_to=source['id'])
+        post = await connection.create_tweet(text=draft['text'], reply_to=source['id'])
     except (Forbidden, NotFound, TweetNotAvailable) as exc:
         # Explicit native rejection. Keep burned identities, do not change
         # credentials/transport or try to bypass conversation restrictions.
@@ -718,7 +688,7 @@ async def publish_reply(state, slot, connection, user, *, selected=None, memory=
 
 async def publish_original(state, slot, connection, user, plan, memory_context):
     # Older callers can still hold original slots from before the cutover.
-    summary('Legacy original decisions are retired. Movie posts require a current scheduled opportunity.')
+    summary('Standalone publishing is disabled. No original draft or send.')
 
 
 def ledger_after_denial(history):
@@ -1010,34 +980,6 @@ async def process_priority(state, connection, *, scheduled_at):
                 context = memory.context(eligible[:INBOX_BATCH_SIZE])
 
 
-def original_progress(state, now):
-    total = verified_originals_today(state, now)
-    day = now.astimezone(timezone.utc).date()
-    return f'Verified originals for {day}: {total}/{SCHEDULED_TARGETS["original"]}.'
-
-
-async def scheduled_movie_original(state, connection, start):
-    now = utcnow()
-    summary(original_progress(state, now))
-    if not scheduled_remaining(schedule_state(state), 'original', now, start, reset_due=movie_posts.reset_pending(state)):
-        return
-    slot = movie_slot(start)
-    attempt = state.get('last_attempts', {}).get(slot['slot'])
-    if attempt and now < timestamp(attempt['at']) + RECHECK_GAP:
-        return
-    try:
-        user = await posting_account(connection)
-        stage('select the scheduled movie post')
-        draft = movie_posts.scheduled_draft(state, now)
-        await send_once(state, slot, draft, connection, user)
-    except DraftError as exc:
-        reject(state, slot, f'Original movie post held: {str(exc)[:240]}')
-    except (NetworkError, TimeoutException, RequestTimeout, ServerError) as exc:
-        if not delivery_open(state):
-            raise
-        reject(state, slot, f'Movie post account check unavailable ({type(exc).__name__}).')
-
-
 async def scheduled_wake(state, connection, now):
     start = half_hour_start(now)
     if not state.get('actions_inbox_since'):
@@ -1062,8 +1004,6 @@ async def scheduled_wake(state, connection, now):
             if not delivery_open(state):
                 raise
             summary(f'The reply inbox was unavailable ({type(exc).__name__}).')
-    # Direct replies retain first access to the model budget. The original has its own send allowance.
-    await scheduled_movie_original(state, connection, start)
     # Silence closes this discovery slot, and each verified send consumes the shared cap.
     for index in range(2):
         now = utcnow()
@@ -1086,6 +1026,7 @@ async def scheduled_wake(state, connection, now):
 
 
 async def run(event):
+    summary('Replies-only publishing is active.')
     start = utcnow()
     state = load()
     if state.get('x_pause_until') and timestamp(state['x_pause_until']) > start:
@@ -1101,7 +1042,7 @@ async def run(event):
         summary('A previous publication requires reconciliation. No new send.')
         return
     if event == 'original':
-        summary('Legacy original mode reconciled existing delivery only. Movie posts use scheduled publishing.')
+        summary('Legacy original mode reconciled existing delivery only.')
         return
     if event not in ('inbox', 'scheduled', 'push', 'repository_dispatch', 'workflow_dispatch'):
         summary('Unsupported publishing mode; no new send.')
@@ -1123,8 +1064,8 @@ async def run(event):
 async def inspect():
     state = load()
     now = utcnow()
-    status = publication_hold(state, now) or 'Scheduled movie posts and replies are enabled.'
+    status = publication_hold(state, now) or 'Replies-only publishing is active.'
     inbox = 'open' if reply_ready(schedule_state(state), now) else 'held'
-    summary(f'{status} {original_progress(state, now)} Independent mention and thread-reply checks: {inbox}. '
+    summary(f'{status} Independent mention and thread-reply checks: {inbox}. '
             f'Confirmed publications: {len(state["history"])}. '
             f'Pending send: {bool(state.get("outbox"))}. No model or send calls.')

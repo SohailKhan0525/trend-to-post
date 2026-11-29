@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.editorial import THREAD_REPLY_LIMIT, schedule_state
 from app.memory import Memory, MemoryUnavailable, database_uuid
-from app.reply_schedule import SCHEDULED_TARGETS, reply_ready, timestamp, verified_originals_today
+from app.reply_schedule import reply_ready, timestamp, verified_originals_today
 from app.server_ledger import AUTHORITY, FRESH_SECONDS, HEAD, LEASE, PAGES, unpack
 from app.store import summary
 
@@ -73,7 +73,7 @@ def report(state, now):
     if next_wake <= now:
         next_wake += timedelta(minutes=10)
     lines = [f'Latest verified X post: {receipt}', f'Latest recorded decision: {decision}',
-             f'Original posts verified today (UTC): {verified_originals_today(state, now)}/{SCHEDULED_TARGETS["original"]}.',
+             f'Replies-only publishing. Original posts already verified today (UTC): {verified_originals_today(state, now)}.',
              f'Pending delivery: {bool(pending)}', inbox_schedule(state, now),
              f'Next GitHub cron trigger: {next_wake.isoformat()}.']
     outbox = state.get('outbox')

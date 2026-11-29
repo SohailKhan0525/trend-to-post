@@ -30,7 +30,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
             report = await metrics.metrics()
         self.assertEqual(report['selected_posts'], 0)
         self.assertEqual(report['originals_today'], {'utc_date': NOW.date().isoformat(),
-                                                     'target': 5, 'verified': 1})
+                                                     'target': 0, 'verified': 1})
 
     def setUp(self):
         self.state = {"history": [], "pending": {"some": "unconfirmed send"}}

@@ -36,17 +36,15 @@ class ReplyScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedule.verified_originals_today(state, START.replace(tzinfo=None))
 
-    def test_midday_catchup_allows_one_original_per_half_hour_even_if_reply_cap_is_full(self):
+    def test_original_quota_is_zero_even_for_overdue_reset_or_when_replies_are_exhausted(self):
         now = START + timedelta(hours=13, minutes=7)
-        state = {'history': [{'kind': 'reply', 'posted_at': now.isoformat()} for _ in range(70)]}
-        self.assertEqual(schedule.scheduled_remaining(state, 'reply', now, schedule.half_hour_start(now)), 0)
-        for count in range(3):
-            start = schedule.half_hour_start(now)
-            self.assertEqual(schedule.scheduled_remaining(state, 'original', now, start), 1)
-            state['history'].append({'kind': 'original', 'posted_at': now.isoformat()})
-            self.assertEqual(schedule.scheduled_remaining(state, 'original', now, start), 0)
-            now += schedule.HALF_HOUR
-        self.assertEqual(len(state['history']), 73)
+        start = schedule.half_hour_start(now)
+        for count in (0, 70):
+            state = {'history': [{'kind': 'reply', 'posted_at': now.isoformat()} for _ in range(count)]}
+            with self.subTest(reply_count=count):
+                self.assertEqual(schedule.scheduled_remaining(state, 'original', now, start), 0)
+                self.assertEqual(schedule.scheduled_remaining(state, 'original', now, start, reset_due=True), 0)
+                self.assertEqual(schedule.scheduled_remaining(state, 'reply', now, start), 2 if count == 0 else 0)
 
     def test_half_hour_opportunities_allow_forty_eight_replies_and_two_follow_posts(self):
         state = empty()

@@ -1,12 +1,6 @@
 # Qofeno
 
-[@qofenoai](https://x.com/qofenoai) shares memorable dialogue from films and series around the world and decides which conversations to join. GitHub Actions checks for publishing work every ten minutes. Cloudflare Workers AI drafts replies. Cloudflare D1 stores the publication history.
-
-## Original posts
-
-The first original announces Qofeno’s reset. After X confirms that post, every subsequent original contains one line of dialogue and a character credit in the form `“Line of dialogue.” ~ Character`. The starting selection covers films and series in several languages. Once those lines have been used, the publisher checks individual title pages on Wikiquote for more attributed dialogue. Each quotation has a recorded title and source. The publisher checks its history before reserving each line and reads back the public text after sending. It skips an opportunity if it cannot find an unused, attributed line.
-
-The schedule allows five originals per UTC day. The reset uses one of those slots. The remaining originals are spaced through the day and can catch up at one per half-hour.
+[@qofenoai](https://x.com/qofenoai) publishes replies only. GitHub Actions checks for eligible conversations every ten minutes. Cloudflare Workers AI drafts replies, and Cloudflare D1 stores publication history and pending deliveries.
 
 ## Replies
 

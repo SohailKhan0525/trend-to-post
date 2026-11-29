@@ -598,7 +598,7 @@ class EditorialTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(editorial, 'scheduled_wake', new_callable=AsyncMock) as scheduled, \
                 patch.object(editorial.asyncio, 'sleep', new_callable=AsyncMock) as sleep:
             await editorial.inspect()
-            self.assertIn('Verified originals for 2026-11-13: 1/5', editorial.summary.call_args.args[0])
+            self.assertIn('Replies-only publishing is active', editorial.summary.call_args.args[0])
             self.assertIn('Confirmed publications: 1', editorial.summary.call_args.args[0])
             client.assert_not_called()
             await editorial.run('original')
@@ -610,7 +610,7 @@ class EditorialTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saved, before)
         self.assertEqual(self.saves, [])
 
-    async def test_inspect_reports_the_reply_daily_cap_and_independent_original_schedule(self):
+    async def test_inspect_reports_the_reply_daily_cap_and_replies_only_mode(self):
         self.saved['actions_inbox_since'] = START.isoformat()
         self.saved['history'] = [{'kind': 'reply', 'tweet_id': str(500 + index),
                                   'posted_at': self.now.isoformat(), 'verified_at': self.now.isoformat()}
@@ -619,7 +619,7 @@ class EditorialTests(unittest.IsolatedAsyncioTestCase):
         message = editorial.summary.call_args.args[0]
         self.assertIn('thread-reply checks: held', message)
         self.assertIn('Confirmed publications: 70', message)
-        self.assertIn('Verified originals for 2026-11-13: 0/5', message)
+        self.assertIn('Replies-only publishing is active', message)
 
     async def test_dispatch_modes_use_reply_cycle_without_legacy_wait_or_model_selection(self):
         for event in ('repository_dispatch', 'workflow_dispatch'):
@@ -647,9 +647,8 @@ class EditorialTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('reconciliation', editorial.summary.call_args.args[0])
         self.assertNotIn('research opportunity', editorial.summary.call_args.args[0])
 
-    async def test_ai_pause_holds_generated_replies_but_allows_the_prepared_movie_post(self):
+    async def test_ai_pause_holds_generated_replies_without_any_movie_post_fallback(self):
         state, connection = empty(), self.connection('original')
-        connection.get_tweet_by_id.return_value.full_text = editorial.movie_posts.RESET_TEXT
         state['ai_pause'] = {'until': (self.now+timedelta(hours=1)).isoformat(), 'reason': 'quota'}
         self.persist(state)
         with patch.object(editorial, 'client', return_value=connection), \
@@ -658,8 +657,8 @@ class EditorialTests(unittest.IsolatedAsyncioTestCase):
              patch.object(editorial, 'decide', AsyncMock()) as decision:
             await editorial.run('push')
         decision.assert_not_awaited()
-        connection.create_tweet.assert_awaited_once_with(text=editorial.movie_posts.RESET_TEXT)
-        self.assertEqual(self.saved['history'][-1]['post_style'], 'reset_announcement')
+        connection.create_tweet.assert_not_awaited()
+        self.assertEqual(self.saved['history'], [])
 
 
 if __name__ == '__main__':

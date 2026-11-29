@@ -21,7 +21,7 @@ class PublisherStatusTests(unittest.TestCase):
         row = {'tweet_id': '456', 'kind': 'original', 'posted_at': '2026-11-17T12:09:23Z',
                'verified_at': now.isoformat(), 'slot': '2026-11-17:actions-question:24'}
         result = '\n'.join(report({'history': [row]}, now))
-        self.assertIn('Original posts verified today (UTC): 1/5', result)
+        self.assertIn('Replies-only publishing. Original posts already verified today (UTC): 1.', result)
         self.assertIn('scheduled original at', result)
 
     def test_observed_reply_time_uses_source_and_publication_times(self):

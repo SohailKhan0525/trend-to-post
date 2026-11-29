@@ -14,7 +14,7 @@ from test_reply_freshness import invitation
 
 
 class CadenceTests(unittest.TestCase):
-    def test_full_day_has_seventy_replies_and_five_originals_with_no_extra_on_reruns(self):
+    def test_full_day_has_seventy_replies_and_zero_originals_with_no_extra_on_reruns(self):
         day = datetime(2026, 11, 18, tzinfo=timezone.utc)
         state = {'history': []}
         for index in range(48):
@@ -22,12 +22,12 @@ class CadenceTests(unittest.TestCase):
             now = start + timedelta(minutes=7)
             for kind in SCHEDULED_TARGETS:
                 allowance = scheduled_remaining(state, kind, now, start)
-                self.assertLessEqual(allowance, 2 if kind == 'reply' else 1)
+                self.assertLessEqual(allowance, 2 if kind == 'reply' else 0)
                 for _ in range(allowance):
                     state['history'].append({'kind': kind, 'posted_at': now.isoformat()})
                 self.assertEqual(scheduled_remaining(state, kind, now + timedelta(minutes=2), start), 0)
         self.assertEqual(Counter(post['kind'] for post in state['history']), Counter(SCHEDULED_TARGETS))
-        self.assertEqual(SCHEDULED_TARGETS, {'reply': 70, 'original': 5})
+        self.assertEqual(SCHEDULED_TARGETS, {'reply': 70, 'original': 0})
         self.assertEqual(scheduled_remaining(state, 'reply', day + timedelta(days=1), day), 0)
 
     def test_scheduled_window_and_opt_out_of_old_backlog(self):
@@ -64,7 +64,6 @@ class CliModeTests(unittest.TestCase):
 class ScheduledWakeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.object(editorial, 'process_priority', new_callable=AsyncMock))
-        self.scheduled_original = self.enterContext(patch.object(editorial, 'scheduled_movie_original', new_callable=AsyncMock))
 
     async def test_temporary_inbox_failure_allows_discovery_but_never_bypasses_outbox(self):
         now = datetime(2026, 11, 18, 12, 7, tzinfo=timezone.utc)
@@ -86,11 +85,10 @@ class ScheduledWakeTests(unittest.IsolatedAsyncioTestCase):
                 await editorial.scheduled_wake(state, object(), now)
             self.assertEqual(decide.await_count, calls)
 
-    async def test_priority_and_inbox_precede_original_questions_and_discovery(self):
+    async def test_priority_and_inbox_precede_discovery_replies(self):
         now = datetime(2026, 11, 21, 9, 7, tzinfo=timezone.utc)
         state = {**empty(), 'actions_inbox_since': now.isoformat()}
         order = []
-        self.scheduled_original.side_effect = lambda *args: order.append('question')
         async def decide(state, slot, *args, **kwargs):
             order.append(slot['allowed_actions'][0])
         with patch.object(editorial, 'utcnow', return_value=now), \
@@ -99,7 +97,7 @@ class ScheduledWakeTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(editorial, 'posting_account', new_callable=AsyncMock), \
                 patch.object(editorial, 'decide', side_effect=decide):
             await editorial.scheduled_wake(state, object(), now)
-        self.assertEqual(order, ['priority', 'inbox', 'question', 'reply', 'reply'])
+        self.assertEqual(order, ['priority', 'inbox', 'reply', 'reply'])
 
     async def test_historical_originals_and_follows_do_not_reduce_the_reply_allowance(self):
         now = datetime(2026, 11, 21, 9, 7, tzinfo=timezone.utc)

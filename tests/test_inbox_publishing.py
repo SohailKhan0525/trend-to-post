@@ -185,9 +185,8 @@ class InboxPublishingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state['history'][-1]['tweet_id'], '505')
 
         self.state['ai_pause'] = {'reason': ai_budget.LOCAL_HOURLY_PAUSE, 'until': until.isoformat()}
-        # Curated movie originals consume no model budget.
         self.assertEqual(scheduled_remaining(editorial.schedule_state(self.state), 'original', self.now,
-                                             half_hour_start(self.now)), 1)
+                                             half_hour_start(self.now)), 0)
 
     async def test_provider_reset_controls_next_read_and_survives_restart(self):
         reset = self.now + timedelta(minutes=3)

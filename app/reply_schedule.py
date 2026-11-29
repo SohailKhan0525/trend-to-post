@@ -1,4 +1,4 @@
-"""Schedule standalone posts and check inbound reply capacity against the ledger."""
+"""Calculate reply capacity and read historical publication schedules."""
 import random
 from datetime import date, datetime, timedelta, timezone
 from .ai_budget import active_pause
@@ -10,7 +10,7 @@ MIN_FOLLOW_GAP = timedelta(hours=6)
 MIN_ACTIVITY_GAP = timedelta(minutes=2)
 RECHECK_GAP = timedelta(minutes=10)
 CAPS = {'reply': DAILY_REPLY_CAP, 'follow': DAILY_FOLLOW_CAP}
-SCHEDULED_TARGETS = {'reply': 70, 'original': 5}
+SCHEDULED_TARGETS = {'reply': 70, 'original': 0}
 HALF_HOUR = timedelta(minutes=30)
 
 
@@ -56,7 +56,7 @@ def _retry_ready(state, slot_id, ready):
     return ready
 
 
-def _publication_start(state, now, *, direct_mention=False, needs_ai=True):
+def _publication_start(state, now, *, direct_mention=False):
     if now.tzinfo is None:
         raise ValueError('The scheduling clock must include a timezone')
     if any(state.get(key) for key in ('pending', 'pending_reply', 'follow_pending', 'outbox',
@@ -65,10 +65,9 @@ def _publication_start(state, now, *, direct_mention=False, needs_ai=True):
     earliest = now
     if state.get('x_pause_until'):
         earliest = max(earliest, timestamp(state['x_pause_until']))
-    if needs_ai:
-        pause = active_pause(state, now, direct_mention=direct_mention)
-        if pause:
-            earliest = max(earliest, pause.until)
+    pause = active_pause(state, now, direct_mention=direct_mention)
+    if pause:
+        earliest = max(earliest, pause.until)
     return earliest
 
 
@@ -108,17 +107,14 @@ def verified_originals_today(state, now):
 
 def scheduled_remaining(state, kind, now, start, *, reset_due=False):
     """Bound this half hour and UTC day using actual sends, including previous publishers."""
-    # Scheduled originals are prewritten. Only replies require model headroom.
-    if (half_hour_start(now) != start
-            or _publication_start(state, now, direct_mention=kind == 'reply', needs_ai=kind != 'original') != now):
+    # Legacy callers can request a reset slot. The active publisher only sends replies.
+    if kind != 'reply' or half_hour_start(now) != start or _publication_start(state, now, direct_mention=True) != now:
         return 0
     target = SCHEDULED_TARGETS[kind]
     tick = 2 * start.hour + start.minute // 30 + 1
-    # The initial reset can take the next safe opportunity even ahead of
-    # normal pacing. It still takes one of today's five and the current half-hour.
-    due = target if kind == 'original' and reset_due else (tick * target + 47) // 48
+    due = (tick * target + 47) // 48
     actual = [at for row, at in _publications(state)
-              if at.date() == start.date() and ('original' if row.get('kind') == 'follow' else row.get('kind')) == kind]
+              if at.date() == start.date() and row.get('kind') == 'reply']
     per_wake = (target + 47) // 48
     return max(0, min(due - len(actual), per_wake - sum(at >= start for at in actual)))
 
